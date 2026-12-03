@@ -222,12 +222,27 @@
   "description": "Новое описание",
   "color": "#F472B6",
   "tags": ["math", "EGE"],
-  "is_public": true,
-  "content": { "sections": [...] }
+  "is_public": true
 }
 ```
 
 **Ответ:** `{ "message": "тетрадь обновлена" }`
+
+### Совместное редактирование
+
+Перед выпуском API и редактора примени в Supabase [миграцию совместного редактирования](../api/migrations/001_notebook_collaboration.sql) и [ограничение на одного соавтора](../api/migrations/002_limit_notebook_editors.sql). Если тетрадь уже имеет несколько соавторов, владелец должен отозвать лишние доступы перед второй миграцией.
+
+- `GET /api/v1/notebooks/:id/edit` возвращает `title`, `content` и `can_manage` владельцу или соавтору. Маршрут работает и для приватных тетрадей.
+- `PUT /api/v1/notebooks/:id/editors/:editor` выдаёт или отзывает доступ. Только для владельца. В пути указывается ID профиля `rubium_users.id`, в теле передаётся `{"enabled":true}` или `{"enabled":false}`.
+- `PUT /api/v1/notebooks/:id/edit` принимает правки текста от владельца и соавторов. Каждая правка в массиве `pages` передаёт `section_id`, `page_id`, исходное значение `base` и новое значение `content`. Владелец также может отправить `base` и `replacement` для замены структуры тетради. Оба поля в этом случае содержат снимки документа.
+
+Открытый редактор проверяет изменения каждые две секунды. Одновременно редактировать тетрадь могут владелец и один соавтор. При попытке добавить второго соавтора, при несовпадении исходного текста или исходной структуры сервер возвращает HTTP 409. Сохранения на разных страницах объединяются. Старые запросы `PUT /notebooks/:id` с полем `content` возвращают HTTP 409.
+
+Тесты редактора запускаются из корня проекта командой `node --test frontend/src/api/notebookEdits.test.js`. Для проверки SQL используй пустую тестовую базу PostgreSQL с правами на создание ролей.
+
+```sh
+psql -v ON_ERROR_STOP=1 -f api/migrations/tests/notebook_collaboration_fixture.sql -f api/migrations/001_notebook_collaboration.sql -f api/migrations/002_limit_notebook_editors.sql -f api/migrations/tests/notebook_collaboration.sql
+```
 
 ### DELETE /api/v1/notebooks/:id
 

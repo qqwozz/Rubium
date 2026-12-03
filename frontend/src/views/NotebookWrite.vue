@@ -12,17 +12,34 @@
             <i class="fas fa-arrow-left"></i> К тетрадям
           </button>
           <span class="page-title">{{ notebook?.title || 'Тетрадь' }}</span>
-          <button class="btn-save" @click="saveNotebook" :disabled="saving">
+          <button v-if="isLoaded" class="btn-save" @click="saveNotebook" :disabled="saving">
             <i v-if="saving" class="fas fa-spinner fa-spin"></i>
             <span v-else><i class="fas fa-check"></i> Сохранить</span>
           </button>
         </header>
 
-        <div class="editor-layout">
+        <p v-if="loadError || saveError" role="alert">{{ loadError || saveError }}</p>
+        <details v-if="canManage">
+          <summary>Доступ к редактированию</summary>
+          <p>Владелец и один соавтор могут редактировать тетрадь.</p>
+          <label>
+            ID профиля соавтора
+            <input v-model.trim="editorId" placeholder="ID из ссылки /user/…" />
+          </label>
+          <button :disabled="!editorId || changingAccess" @click="changeAccess(true)">Выдать доступ</button>
+          <button :disabled="!editorId || changingAccess" @click="changeAccess(false)">Отозвать доступ</button>
+          <p v-if="accessMessage" role="status">{{ accessMessage }}</p>
+          <label>
+            Ссылка для соавтора
+            <input readonly :value="editorLink" @focus="$event.target.select()" />
+          </label>
+        </details>
+
+        <div v-if="isLoaded" class="editor-layout">
           <div class="sections-panel">
             <div class="sections-header">
               <span>Разделы</span>
-              <button class="btn-add-section" @click="addSection" title="Добавить раздел">
+              <button v-if="canManage" class="btn-add-section" @click="addSection" title="Добавить раздел">
                 <i class="fas fa-plus"></i>
               </button>
             </div>
@@ -57,7 +74,7 @@
                   @dblclick="startEditSection(section.id)"
                 >{{ section.title }}</span>
 
-                <div class="section-actions">
+                <div v-if="canManage" class="section-actions">
                   <button class="btn-icon" @click.stop="startEditSection(section.id)" title="Переименовать">
                     <i class="fas fa-pen"></i>
                   </button>
@@ -77,12 +94,12 @@
                 >
                   <i class="fas fa-file"></i>
                   <span>{{ page.title || 'Без названия' }}</span>
-                  <button class="btn-icon-mini" @click.stop="deletePage(si, page.id)" title="Удалить страницу">
+                  <button v-if="canManage" class="btn-icon-mini" @click.stop="deletePage(si, page.id)" title="Удалить страницу">
                     <i class="fas fa-times"></i>
                   </button>
                 </div>
 
-                <button class="btn-add-page" @click="addPage(si)">
+                <button v-if="canManage" class="btn-add-page" @click="addPage(si)">
                   <i class="fas fa-plus"></i> Страница
                 </button>
               </div>
@@ -93,15 +110,15 @@
             <div v-if="!currentPage && sections.length > 0" class="editor-empty">
               <div class="empty-icon"><i class="fas fa-file"></i></div>
               <p>Выбери или создай страницу</p>
-              <button class="btn-create" @click="addPage(0)">
+              <button v-if="canManage" class="btn-create" @click="addPage(0)">
                 <i class="fas fa-plus"></i> Создать страницу
               </button>
             </div>
 
             <div v-if="!currentPage && sections.length === 0" class="editor-empty">
               <div class="empty-icon"><i class="fas fa-book"></i></div>
-              <p>Создай первый раздел</p>
-              <button class="btn-create" @click="addSection">
+              <p>{{ canManage ? 'Создай первый раздел' : 'Владелец ещё не создал разделы' }}</p>
+              <button v-if="canManage" class="btn-create" @click="addSection">
                 <i class="fas fa-plus"></i> Создать раздел
               </button>
             </div>
@@ -112,11 +129,13 @@
                   v-model="currentPage.title" 
                   class="page-title-input" 
                   placeholder="Заголовок страницы"
+                  :readonly="!canManage"
                   @input="debouncedSave"
                 >
               </div>
 
               <NotebookEditor 
+                :key="currentPage.id"
                 v-model="currentPage.content" 
                 :notebook-id="route.params.id"
                 @update:modelValue="debouncedSave"
@@ -131,11 +150,12 @@
 
 <script setup>
 import { ref, watch, onMounted, nextTick, onBeforeUnmount } from 'vue'
-import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import ThinSidebar from '../components/ThinSidebar.vue'
 import MobileHeader from '../components/MobileHeader.vue'
 import { apiFetch } from '../api/client'
+import { notebookEdit, notebookSnapshot, refreshNotebook } from '../api/notebookEdits'
 import NotebookEditor from '../components/NotebookEditor.vue'
 
 const route = useRoute()
@@ -151,16 +171,29 @@ const currentPage = ref(null)
 const saving = ref(false)
 const editingSectionId = ref(null)
 const sectionInput = ref(null)
+const isLoaded = ref(false)
+const canManage = ref(false)
+const loadError = ref('')
+const saveError = ref('')
+const editorId = ref('')
+const accessMessage = ref('')
+const changingAccess = ref(false)
+const editorLink = ref('')
 
 let autoSaveTimer = null
-let isLoaded = false
+let savedContent = null
+let pendingSave = null
+let refreshTimer = null
+let refreshing = false
+let applyingRefresh = false
+let active = false
 
 function checkMobile() {
   isMobile.value = window.innerWidth <= 768
 }
 
 function debouncedSave() {
-  if (!isLoaded) return
+  if (!isLoaded.value || applyingRefresh) return
   if (autoSaveTimer) clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     saveNotebook()
@@ -174,42 +207,111 @@ function handleKeydown(event) {
   }
 }
 
+function preserveUnsavedDraft(event) {
+  if (!isLoaded.value || !notebookEdit(savedContent, notebookSnapshot(savedContent, sections.value))) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
 onMounted(() => {
+  active = true
   checkMobile()
   window.addEventListener('resize', checkMobile)
   loadNotebook()
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('beforeunload', preserveUnsavedDraft)
+  refreshTimer = setInterval(refreshFromServer, 2000)
 })
 
 onBeforeUnmount(() => {
+  active = false
   window.removeEventListener('resize', checkMobile)
   window.removeEventListener('keydown', handleKeydown)
-  if (autoSaveTimer) clearTimeout(autoSaveTimer)
-  if (route.params.id && isLoaded) saveNotebook()
+  window.removeEventListener('beforeunload', preserveUnsavedDraft)
+  clearTimeout(autoSaveTimer)
+  clearInterval(refreshTimer)
 })
 
-onBeforeRouteLeave(() => {
-  if (route.params.id && isLoaded) saveNotebook()
+async function saveBeforeNavigation() {
+  return await saveNotebook() || confirm('Изменения не сохранены. Выйти из редактора?')
+}
+
+onBeforeRouteLeave(saveBeforeNavigation)
+onBeforeRouteUpdate(async (to, from) => {
+  if (to.params.id !== from.params.id) return saveBeforeNavigation()
+})
+watch(() => route.params.id, (id) => {
+  if (route.name === 'notebook-edit' && id) loadNotebook()
 })
 
 watch(() => sections.value, () => {
   debouncedSave()
-}, { deep: true })
+}, { deep: true, flush: 'sync' })
 
 async function loadNotebook() {
+  const id = route.params.id
+  isLoaded.value = false
+  canManage.value = false
+  loadError.value = ''
+  saveError.value = ''
+  accessMessage.value = ''
+  editorId.value = ''
+  notebook.value = null
+  sections.value = []
+  openSections.value = []
+  currentPage.value = null
   try {
-    const data = await apiFetch(`/notebooks/${route.params.id}`)
-    notebook.value = data.notebook
-    sections.value = data.notebook.content?.sections || []
+    const data = await apiFetch(`/notebooks/${id}/edit`)
+    if (!active || route.params.id !== id) return
+    notebook.value = data
+    canManage.value = data.can_manage
+    editorLink.value = window.location.href
+    savedContent = data.content
+    sections.value = structuredClone(data.content?.sections || [])
     if (sections.value.length > 0) {
       openSections.value = [sections.value[0].id]
       if (sections.value[0].pages?.length > 0) {
         currentPage.value = sections.value[0].pages[0]
       }
     }
-    isLoaded = true
+    isLoaded.value = true
   } catch (e) {
-    console.error(e)
+    if (route.params.id === id) loadError.value = e.message
+  }
+}
+
+async function refreshFromServer() {
+  if (!isLoaded.value || pendingSave || refreshing) return
+  const id = route.params.id
+  const base = savedContent
+  refreshing = true
+  try {
+    const data = await apiFetch(`/notebooks/${id}/edit`)
+    if (!active || route.params.id !== id || !isLoaded.value || pendingSave || savedContent !== base) return
+    notebook.value = data
+    if (JSON.stringify(data.content) === JSON.stringify(base)) return
+
+    const local = notebookSnapshot(base, sections.value)
+    const refreshed = refreshNotebook(base, local, data.content)
+    if (!refreshed) return
+
+    const selectedId = currentPage.value?.id
+    applyingRefresh = true
+    try {
+      savedContent = refreshed.base
+      sections.value = refreshed.sections
+      currentPage.value = sections.value.flatMap(section => section.pages || [])
+        .find(page => page.id === selectedId) ?? null
+      openSections.value = openSections.value.filter(sectionId => sections.value.some(section => section.id === sectionId))
+    } finally {
+      applyingRefresh = false
+    }
+  } catch (e) {
+    if (active && route.params.id === id && (e.status === 403 || e.status === 404)) {
+      saveError.value = e.message
+    }
+  } finally {
+    refreshing = false
   }
 }
 
@@ -223,8 +325,9 @@ function toggleSection(sectionId) {
 }
 
 function addSection() {
+  if (!canManage.value) return
   const newSection = {
-    id: `section-${Date.now()}`,
+    id: `section-${crypto.randomUUID()}`,
     title: 'Новый раздел',
     pages: []
   }
@@ -235,6 +338,7 @@ function addSection() {
 }
 
 async function startEditSection(sectionId) {
+  if (!canManage.value) return
   editingSectionId.value = sectionId
   await nextTick()
   const input = sectionInput.value?.[0] || document.querySelector('.section-title-input')
@@ -271,7 +375,7 @@ function deletePage(sectionIndex, pageId) {
 
 function addPage(sectionIndex) {
   const newPage = {
-    id: `page-${Date.now()}`,
+    id: `page-${crypto.randomUUID()}`,
     title: 'Новая страница',
     content: '',
     source_task_id: null
@@ -285,20 +389,50 @@ function selectPage(page) {
   currentPage.value = page
 }
 
-async function saveNotebook() {
-  if (!route.params.id || !isLoaded) return
-  if (saving.value) return
+async function changeAccess(enabled) {
+  const id = route.params.id
+  changingAccess.value = true
+  try {
+    await apiFetch(`/notebooks/${id}/editors/${encodeURIComponent(editorId.value)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled })
+    })
+    if (route.params.id === id) accessMessage.value = enabled ? 'Доступ выдан. Отправь ссылку соавтору.' : 'Доступ отозван.'
+  } catch (e) {
+    if (route.params.id === id) accessMessage.value = e.message
+  } finally {
+    changingAccess.value = false
+  }
+}
 
+function saveNotebook() {
+  clearTimeout(autoSaveTimer)
+  if (!isLoaded.value) return Promise.resolve(true)
+  if (pendingSave) return pendingSave
+  pendingSave = saveChanges(route.params.id).finally(() => { pendingSave = null })
+  return pendingSave
+}
+
+async function saveChanges(id) {
   saving.value = true
   try {
-    await apiFetch(`/notebooks/${route.params.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        content: { sections: sections.value }
+    while (true) {
+      const snapshot = notebookSnapshot(savedContent, sections.value)
+      const edit = notebookEdit(savedContent, snapshot)
+      if (!edit) break
+      await apiFetch(`/notebooks/${id}/edit`, {
+        method: 'PUT',
+        body: JSON.stringify(edit)
       })
-    })
+      savedContent = snapshot
+    }
+    saveError.value = ''
+    return true
   } catch (e) {
-    console.error(e)
+    saveError.value = e.status === 409
+      ? 'Кто-то уже изменил эту страницу или структуру тетради. Твой текст остался в редакторе. Скопируй его и открой свежую версию в другой вкладке, чтобы перенести правки.'
+      : e.message
+    return false
   } finally {
     saving.value = false
   }
