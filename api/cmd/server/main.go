@@ -128,6 +128,10 @@ func main() {
 	nbPrivate.Use(middleware.RequireAuth(client))
 
 	{
+		nbPrivate.GET("/:id/edit", notebooksHandler.GetNotebookEditor)
+		nbPrivate.PUT("/:id/edit", notebooksHandler.SaveNotebookEditor)
+		nbPrivate.PUT("/:id/editors/:editor", notebooksHandler.SetNotebookEditor)
+
 		// Мои тетради
 		nbPrivate.GET(
 			"",

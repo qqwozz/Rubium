@@ -22,7 +22,7 @@ export async function apiFetch(endpoint, options = {}) {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: 'Ошибка запроса' }))
-    throw new Error(error.error || 'Ошибка запроса')
+    throw Object.assign(new Error(error.error || 'Ошибка запроса'), { status: response.status })
   }
 
   return response.json()

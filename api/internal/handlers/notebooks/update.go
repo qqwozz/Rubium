@@ -40,6 +40,10 @@ func (h *NotebooksHandler) UpdateNotebook(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "невалидный JSON"})
 		return
 	}
+	if req.Content != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "обнови редактор перед сохранением содержимого"})
+		return
+	}
 
 	updates := map[string]interface{}{}
 	if req.Title != nil {
@@ -56,9 +60,6 @@ func (h *NotebooksHandler) UpdateNotebook(c *gin.Context) {
 	}
 	if req.IsPublic != nil {
 		updates["is_public"] = *req.IsPublic
-	}
-	if req.Content != nil {
-		updates["content"] = *req.Content
 	}
 	if len(updates) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "нет полей для обновления"})
