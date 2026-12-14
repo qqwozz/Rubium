@@ -16,7 +16,7 @@
 <br>
 
 <div align="center">
-  <img src="assets/preview.jpeg" alt="Preview"/>
+  <img src="assets/preview.jpeg.png" alt="Preview"/>
 </div>
 
 ## 📜 Лицензия
